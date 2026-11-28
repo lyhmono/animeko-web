@@ -1,6 +1,6 @@
 // API 统一门禁：鉴权 + CSRF 同源检查 + 通用响应/错误处理。
 import { NextRequest, NextResponse } from 'next/server';
-import { authenticate, getClientIp, renewSessionCookieIfDue, sessionCookieName } from './auth';
+import { authenticate, renewSessionCookieIfDue, sessionCookieName } from './auth';
 import { config } from './config';
 import { metrics } from './metrics';
 import { SsrfError } from './urlGuard';
@@ -23,14 +23,23 @@ export function checkSameOrigin(req: NextRequest): NextResponse | null {
   if (origin) {
     try {
       const o = new URL(origin);
-      const host = req.headers.get('x-forwarded-host') ?? req.headers.get('host') ?? '';
-      const proto = req.headers.get('x-forwarded-proto') ?? req.nextUrl.protocol.replace(':', '');
-      const expectedHost = config.trustedProxyHops >= 1 ? host : (req.headers.get('host') ?? '');
+      // X-Forwarded-* 只在显式配置反代层数时才信任，否则以直接请求的 Host/协议为准
+      const expectedHost = config.trustedProxyHops >= 1
+        ? (req.headers.get('x-forwarded-host') ?? req.headers.get('host') ?? '')
+        : (req.headers.get('host') ?? '');
+      const proto = (config.trustedProxyHops >= 1 ? req.headers.get('x-forwarded-proto') : null)
+        ?? req.nextUrl.protocol.replace(':', '');
       const defaultPort = proto === 'https' ? '443' : '80';
       const originPort = o.port || (o.protocol === 'https:' ? '443' : '80');
-      const hostName = expectedHost.split(':')[0];
-      const hostPort = expectedHost.includes(':') ? expectedHost.split(':')[1] : defaultPort;
-      if (o.hostname !== hostName || originPort !== hostPort) {
+      // Host 可能是 IPv6 字面量（[::1]:8080），不能按第一个冒号拆分
+      const originHost = o.hostname.replace(/^\[|\]$/g, '');
+      const hostName = expectedHost.startsWith('[')
+        ? expectedHost.slice(1, expectedHost.indexOf(']'))
+        : expectedHost.split(':')[0];
+      const hostPort = expectedHost.startsWith('[')
+        ? (expectedHost.includes(']:') ? expectedHost.slice(expectedHost.indexOf(']:') + 2) : defaultPort)
+        : (expectedHost.includes(':') ? expectedHost.split(':')[1] : defaultPort);
+      if (originHost !== hostName || originPort !== hostPort) {
         return errorJson(403, '跨站请求被拒绝');
       }
       return null;
@@ -54,10 +63,6 @@ export function gate(req: NextRequest, options: { public?: boolean } = {}): Next
   const auth = authenticate(req);
   if (!auth) return errorJson(401, '未登录或会话已失效');
   return null;
-}
-
-export function clientIp(req: NextRequest): string {
-  return getClientIp(req);
 }
 
 /** 包装 handler：统一异常映射，并在会话有效时按天滑动重写会话 Cookie。 */

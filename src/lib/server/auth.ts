@@ -133,8 +133,13 @@ export function getClientIp(req: NextRequest): string {
       const candidate = chain[chain.length - hops];
       if (candidate && /^[\d.:a-fA-F]+$/.test(candidate)) return candidate;
     }
+    // X-Real-IP 与 XFF 一样只在显式配置反代层数后才可信
+    const realIp = req.headers.get('x-real-ip');
+    if (realIp && /^[\d.:a-fA-F]+$/.test(realIp)) return realIp;
   }
-  return req.headers.get('x-real-ip') ?? 'local';
+  // 直连部署下客户端可任意伪造 X-Real-IP/XFF，采信等于关闭登录限流；
+  // 退回全局桶（本框架拿不到 socket remoteHost，与原实现回退 remoteHost 的语义对齐）
+  return 'local';
 }
 
 /** 固定窗口限流器。 */

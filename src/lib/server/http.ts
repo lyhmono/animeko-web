@@ -1,4 +1,4 @@
-// 带超时 / 重定向逐跳 SSRF 校验 / 大小限制的上游请求工具。
+// 带超时 / 重定向逐跳 SSRF 校验 / 流式大小限制的上游请求工具。
 import { requireAllowed } from './urlGuard';
 import { config } from './config';
 
@@ -8,6 +8,8 @@ export interface GuardedFetchOptions {
   body?: string | Uint8Array;
   timeoutMs?: number;
   maxRedirects?: number;
+  /** 逐跳构造请求头（媒体代理按目标主机重建 UA/Referer/Cookie 并校验会话白名单）。 */
+  headersForHop?: (url: URL) => Record<string, string>;
 }
 
 export interface GuardedResponse {
@@ -22,22 +24,34 @@ export class UpstreamError extends Error {
   }
 }
 
-/** 手动跟随重定向，每一跳都做 SSRF 校验。 */
+/** 手动跟随重定向，每一跳都做 SSRF 校验；跨 origin 默认剥离敏感头。 */
 export async function guardedFetch(rawUrl: string, options: GuardedFetchOptions = {}): Promise<GuardedResponse> {
   const maxRedirects = options.maxRedirects ?? 5;
   let current = rawUrl;
   let method = options.method ?? 'GET';
   let body = options.body;
+  let previousOrigin = '';
 
   for (let hop = 0; hop <= maxRedirects; hop += 1) {
     const url = await requireAllowed(current);
+    let headers = options.headersForHop
+      ? options.headersForHop(url)
+      : { 'accept-encoding': 'identity', ...options.headers };
+    if (!options.headersForHop && hop > 0 && url.origin !== previousOrigin) {
+      // 跨主机重定向不得把 Cookie/Authorization 带往第三方
+      headers = { ...headers };
+      delete headers.cookie;
+      delete headers.authorization;
+    }
+    previousOrigin = url.origin;
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? config.requestTimeoutMs);
     let response: Response;
     try {
       response = await fetch(url, {
         method,
-        headers: { 'accept-encoding': 'identity', ...options.headers },
+        headers,
         body: body as BodyInit | undefined,
         redirect: 'manual',
         signal: controller.signal,
@@ -68,11 +82,31 @@ export async function guardedFetch(rawUrl: string, options: GuardedFetchOptions 
   throw new UpstreamError('上游重定向次数过多');
 }
 
-/** 读取响应体并限制大小。 */
-export async function readBodyLimited(response: Response, maxBytes: number): Promise<Buffer> {
-  const buf = Buffer.from(await response.arrayBuffer());
-  if (buf.byteLength > maxBytes) throw new UpstreamError('上游响应过大');
-  return buf;
+/** 流式读取响应体：累计超限即取消，读取全程受超时约束（防慢速推送挂死）。 */
+export async function readBodyLimited(response: Response, maxBytes: number, timeoutMs = 60000): Promise<Buffer> {
+  if (!response.body) return Buffer.alloc(0);
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  const timer = setTimeout(() => { void reader.cancel().catch(() => undefined); }, timeoutMs);
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new UpstreamError('上游响应过大');
+      }
+      chunks.push(value);
+    }
+  } catch (err) {
+    if (err instanceof UpstreamError) throw err;
+    throw new UpstreamError('读取上游响应超时或中断');
+  } finally {
+    clearTimeout(timer);
+  }
+  return Buffer.concat(chunks.map((c) => Buffer.from(c)));
 }
 
 /** 按 BOM / Content-Type / HTML meta 识别编码并解码。 */

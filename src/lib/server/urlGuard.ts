@@ -35,6 +35,13 @@ function isPrivateIpv6(ip: string): boolean {
   if (normalized.startsWith('ff')) return true; // multicast
   const mapped = normalized.match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/);
   if (mapped) return isPrivateIpv4(mapped[1]);
+  // 十六进制形式的 IPv4-mapped（如 ::ffff:7f00:1 → 127.0.0.1），含完整展开写法
+  const hexMapped = normalized.match(/(?:^|:)ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (hexMapped) {
+    const hi = parseInt(hexMapped[1], 16);
+    const lo = parseInt(hexMapped[2], 16);
+    return isPrivateIpv4(`${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`);
+  }
   return false;
 }
 
@@ -56,7 +63,9 @@ export async function requireAllowed(rawUrl: string): Promise<URL> {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new SsrfError('仅支持 http/https');
   }
-  const host = url.hostname.toLowerCase();
+  const rawHost = url.hostname.toLowerCase();
+  // WHATWG URL 的 IPv6 hostname 带方括号（[::1]），net.isIP 不识别，先剥离
+  const host = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
   if (!host) throw new SsrfError('invalid url');
   if (config.allowPrivateTargets) return url;
   if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {

@@ -31,6 +31,9 @@ export function readUserData(): { doc: Doc; etag: string } {
       try {
         const buf = fs.readFileSync(`${file}.bak`);
         const doc = JSON.parse(buf.toString('utf8')) as Doc;
+        // 必须恢复主档：否则后续读取 ENOENT 返回空文档，
+        // 前端 409 后整档回写会把备份里的收藏/进度全部覆盖丢失
+        fs.copyFileSync(`${file}.bak`, file);
         return { doc, etag: fingerprint(buf) };
       } catch {
         throw err;
