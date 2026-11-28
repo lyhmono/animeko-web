@@ -9,13 +9,15 @@ import {
   FAV_STATUS_LABEL, getSubjectProgress, isFavorite, listFavorites, onDocChange,
   setFavoriteStatus, toggleFavorite, type FavStatus,
 } from '@/lib/storage';
-import { pickBestHit } from '@/lib/titleMatch';
+import { pickBestHit, scoreHit } from '@/lib/titleMatch';
+import { mapLimit } from '@/lib/concurrency';
 import { IconCheck, IconHeart, IconHeartFilled, IconPlay, IconStar } from '@/components/Icons';
 
 interface SourceMatch {
   source: string;
   hit: SubjectHit;
   total: number;
+  score: number;
 }
 
 export default function SubjectPage({ params }: { params: { id: string } }) {
@@ -61,18 +63,20 @@ export default function SubjectPage({ params }: { params: { id: string } }) {
         return;
       }
       const names = [s.name_cn, s.name].filter(Boolean);
-      await Promise.all(enabled.map(async (source) => {
+      // 并发上限 3：全源并发会占满浏览器同源连接，把会话探测/进度保存拖到超时；
+      // 全部完成后按标题匹配分排序，「立即播放」选最佳匹配而非最快响应的源
+      const results: SourceMatch[] = [];
+      await mapLimit(enabled, 3, () => true, async (source) => {
         const sourceName = source.arguments.name;
         try {
           const hits = await api.sourceSearch(sourceName, names[0] || s.name);
           const best = pickBestHit(hits, names);
-          if (best) {
-            setMatches((prev) => [...prev, { source: sourceName, hit: best, total: hits.length }]);
-          }
+          if (best) results.push({ source: sourceName, hit: best, total: hits.length, score: scoreHit(best.name, names) });
         } catch {
           // 单源失败不影响其他源
         }
-      }));
+      });
+      setMatches(results.sort((a, b) => b.score - a.score));
     } catch (e) {
       setMatchError(errMsg(e));
     } finally {
@@ -92,6 +96,7 @@ export default function SubjectPage({ params }: { params: { id: string } }) {
   }
 
   const title = subject.name_cn || subject.name;
+  const cover = subject.images?.common ?? '';
   const score = subject.score ?? subject.rating?.score ?? null;
   const episodes = (Array.isArray(subject.eps) ? subject.eps : []).filter((e) => (e.type ?? 0) === episodeType);
   const episodeTypes = [...new Set((Array.isArray(subject.eps) ? subject.eps : []).map((e) => e.type ?? 0))];
@@ -157,7 +162,7 @@ export default function SubjectPage({ params }: { params: { id: string } }) {
                 </div>
               )}
               {matches.length > 0 && (
-                <Link href={`/source/${encodeURIComponent(matches[0].source)}?url=${encodeURIComponent(matches[0].hit.url)}&subject=${subject.id}&anime=${encodeURIComponent(title)}`}
+                <Link href={`/source/${encodeURIComponent(matches[0].source)}?url=${encodeURIComponent(matches[0].hit.url)}&subject=${subject.id}&anime=${encodeURIComponent(title)}&cover=${encodeURIComponent(cover)}`}
                   className="btn-ghost">
                   <IconPlay /> 立即播放
                 </Link>
@@ -174,7 +179,7 @@ export default function SubjectPage({ params }: { params: { id: string } }) {
         {matches.length ? (
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {matches.map((m) => (
-              <Link key={m.source} href={`/source/${encodeURIComponent(m.source)}?url=${encodeURIComponent(m.hit.url)}&subject=${subject.id}&anime=${encodeURIComponent(title)}`}
+              <Link key={m.source} href={`/source/${encodeURIComponent(m.source)}?url=${encodeURIComponent(m.hit.url)}&subject=${subject.id}&anime=${encodeURIComponent(title)}&cover=${encodeURIComponent(cover)}`}
                 className="glass-panel flex items-center gap-3 p-3 transition hover:border-brand-500/50">
                 <div className="h-20 w-14 shrink-0 overflow-hidden rounded-lg bg-gray-800">
                   {m.hit.cover && (

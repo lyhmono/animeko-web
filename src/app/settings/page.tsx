@@ -9,7 +9,10 @@ import {
   getDirectPlayback, getPlaybackSettings, savePlaybackSettings, setDirectPlayback,
   type PlaybackSettings,
 } from '@/lib/prefs';
-import { exportUserData, importUserData } from '@/lib/storage';
+import {
+  exportUserData, importUserData, listRetainedUserData, exportRetainedUserData,
+  restoreRetainedUserData, discardRetainedUserData, type RetainedUserDataInfo,
+} from '@/lib/storage';
 import { getDanmakuSettings, saveDanmakuSettings, type DanmakuSettings } from '@/lib/player/danmakuSettings';
 import { useBoot } from '@/components/BootGate';
 import { IconCheck, IconDownload, IconLogout, IconMoon, IconRefresh, IconSun } from '@/components/Icons';
@@ -27,12 +30,14 @@ export default function SettingsPage() {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [metrics, setMetrics] = useState<{ requests: number; proxyRequests: number; uptimeSeconds: number } | null>(null);
+  const [retained, setRetained] = useState<RetainedUserDataInfo[]>([]);
 
   useEffect(() => {
     setMounted(true);
     setPlayback(getPlaybackSettings());
     setDirect(getDirectPlayback());
     setDanmaku(getDanmakuSettings());
+    setRetained(listRetainedUserData());
     api.bangumiChannel().then((c) => {
       setChannel(c);
       setCustomUrls(c.customUrls.join('\n'));
@@ -77,13 +82,31 @@ export default function SettingsPage() {
   };
 
   const exportBackup = () => {
-    const blob = new Blob([exportUserData()], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `animeko-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    try {
+      const blob = new Blob([exportUserData()], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `animeko-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (e) {
+      setError(errMsg(e));
+    }
+  };
+
+  const downloadRetained = (id: number) => {
+    try {
+      const blob = new Blob([exportRetainedUserData(id)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `animeko-retained-${id}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (e) {
+      setError(errMsg(e));
+    }
   };
 
   const importBackup = async (file: File) => {
@@ -211,6 +234,33 @@ export default function SettingsPage() {
           </label>
         </div>
       </section>
+
+      {/* === 会话失效时的未同步副本 === */}
+      {retained.length > 0 && (
+        <section className="glass-panel space-y-3 border-amber-500/30 p-5">
+          <h2 className="font-semibold text-amber-300">未同步的改动（{retained.length}）</h2>
+          <p className="text-xs text-gray-500">会话失效期间产生的改动仅保留在本标签页内存中，刷新会丢失。可导出备份，或登录原账号后恢复。</p>
+          {retained.map((item) => (
+            <div key={item.id} className="flex flex-wrap items-center gap-2 text-sm">
+              <span className="flex-1">账号 {item.owner || '未知'} · {item.complete ? '完整副本' : '局部副本'}</span>
+              <button type="button" className="btn-ghost !px-3 !py-1 text-xs" onClick={() => downloadRetained(item.id)}>导出</button>
+              <button type="button" className="btn-ghost !px-3 !py-1 text-xs" onClick={() => {
+                try {
+                  restoreRetainedUserData(item.id, item.owner);
+                  setRetained(listRetainedUserData());
+                  flash('未同步改动已恢复');
+                } catch (e) {
+                  setError(errMsg(e));
+                }
+              }}>恢复</button>
+              <button type="button" className="btn-ghost !px-3 !py-1 text-xs text-red-400" onClick={() => {
+                discardRetainedUserData(item.id);
+                setRetained(listRetainedUserData());
+              }}>丢弃</button>
+            </div>
+          ))}
+        </section>
+      )}
 
       {/* === 运行状态 === */}
       {metrics && (

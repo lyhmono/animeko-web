@@ -1,12 +1,13 @@
 'use client';
 
 // 搜索页：Bangumi + 全部启用数据源聚合搜索，搜索历史持久化到服务端。
-import { Suspense, useCallback, useEffect, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { api, errMsg } from '@/api';
 import type { StoredSource, SubjectHit } from '@/types';
 import { addSearchHistory, clearSearchHistory, listSearchHistory, onDocChange } from '@/lib/storage';
+import { mapLimit } from '@/lib/concurrency';
 import { SectionHeader } from '@/components/ScrollableRow';
 import { VideoCard, VideoCardSkeleton } from '@/components/VideoCard';
 import { IconSearch, IconTrash, IconX } from '@/components/Icons';
@@ -40,31 +41,39 @@ function SearchInner() {
     api.sources().then(setSources).catch(() => setSources([]));
   }, []);
 
+  const searchSeqRef = useRef(0);
+
   const doSearch = useCallback(async (keyword: string) => {
     if (!keyword) return;
+    // 代次守卫：连续搜索时旧关键词的在飞响应不得混入新结果或提前结束加载态
+    const seq = ++searchSeqRef.current;
     setLoading(true);
     setError('');
     setBangumi([]);
     setSourceResults([]);
     addSearchHistory(keyword);
-    const bgmPromise = api.searchBangumi(keyword).then(setBangumi).catch((e) => setError(errMsg(e)));
+    const bgmPromise = api.searchBangumi(keyword)
+      .then((result) => { if (seq === searchSeqRef.current) setBangumi(result); })
+      .catch((e) => { if (seq === searchSeqRef.current) setError(errMsg(e)); });
     let sourceList = sources;
     if (!sourceList.length) {
       sourceList = await api.sources().catch(() => [] as StoredSource[]);
+      if (seq !== searchSeqRef.current) return;
       setSources(sourceList);
     }
     const enabled = sourceList.filter((s) => s.enabled);
-    const sourcePromise = Promise.all(enabled.map(async (s) => {
+    // 并发上限 3：全源并发会占满浏览器同源连接，把会话探测/进度保存拖到超时
+    const sourcePromise = mapLimit(enabled, 3, () => seq === searchSeqRef.current, async (s) => {
       const name = s.arguments.name;
       try {
         const hits = await api.sourceSearch(name, keyword);
-        setSourceResults((prev) => [...prev, { source: name, hits }]);
+        if (seq === searchSeqRef.current) setSourceResults((prev) => [...prev, { source: name, hits }]);
       } catch (e) {
-        setSourceResults((prev) => [...prev, { source: name, hits: [], error: errMsg(e) }]);
+        if (seq === searchSeqRef.current) setSourceResults((prev) => [...prev, { source: name, hits: [], error: errMsg(e) }]);
       }
-    }));
+    });
     await Promise.allSettled([bgmPromise, sourcePromise]);
-    setLoading(false);
+    if (seq === searchSeqRef.current) setLoading(false);
   }, [sources]);
 
   useEffect(() => {
@@ -141,7 +150,7 @@ function SearchInner() {
             <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8">
               {result.hits.map((hit) => (
                 <VideoCard key={hit.url} title={hit.name} cover={hit.cover ?? null}
-                  href={`/source/${encodeURIComponent(result.source)}?url=${encodeURIComponent(hit.url)}`}
+                  href={`/source/${encodeURIComponent(result.source)}?url=${encodeURIComponent(hit.url)}&anime=${encodeURIComponent(hit.name)}&cover=${encodeURIComponent(hit.cover ?? '')}`}
                   badge={result.source} />
               ))}
             </div>

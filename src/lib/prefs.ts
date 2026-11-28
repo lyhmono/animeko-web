@@ -92,7 +92,10 @@ export function getPlayerPrefs(rateKey?: string): PlayerPrefs {
 }
 
 export function savePlayerPrefs(prefs: PlayerPrefs, rateKey?: string): void {
-  localWrite(PLAYER_PREFS_KEY, JSON.stringify(prefs))
+  // 全局键保留原全局倍速：番剧级 rate 只写番级键，
+  // 否则 A 番调 2x 后，没有番级记录的新番会把这个 2x 当成全局默认继承
+  const global = { ...prefs, rate: getPlayerPrefs().rate }
+  localWrite(PLAYER_PREFS_KEY, JSON.stringify(global))
   if (rateKey) localWrite(`${PLAYER_PREFS_KEY}:rate:${rateKey}`, String(prefs.rate))
 }
 

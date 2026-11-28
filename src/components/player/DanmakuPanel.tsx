@@ -1,7 +1,7 @@
 'use client';
 
 // 弹幕面板：弹弹 play 搜索 → 分集 → 加载；本地 XML 导入；显示与过滤设置。
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, errMsg } from '@/api';
 import {
   convertComments, getDanmakuSettings, parseLocalDanmakuXml, saveDanmakuSettings,
@@ -101,8 +101,24 @@ export function DanmakuPanel({ animeTitle, currentEp, onLoad, onSettingsChange }
     }
   };
 
-  const uploadXml = async (file: File) => {
-    try {
+  const lastEpRef = useRef(currentEp);
+
+  // 换集（尤其自动连播）后：清空旧集标签，并在已选过弹幕动画时自动加载新集弹幕，
+  // 否则连播后弹幕永久消失且面板仍声称显示着上一集的弹幕
+  useEffect(() => {
+    if (lastEpRef.current === currentEp) return;
+    lastEpRef.current = currentEp;
+    setLoadedLabel('');
+    if (selectedAnime && episodes.length && currentEp) {
+      const matched = episodes.find((e) => e.episodeTitle?.includes(`第${currentEp}话`)
+        || e.episodeTitle?.includes(`第 ${currentEp} 话`)
+        || new RegExp(`(^|\\D)0*${Number(currentEp)}(\\D|$)`).test(e.episodeTitle ?? ''));
+      if (matched) void loadComments(matched, selectedAnime);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentEp]);
+
+  const uploadXml = async (file: File) => {    try {
       const list = convertComments(parseLocalDanmakuXml(await file.text()));
       if (!list.length) throw new Error('未解析到弹幕，请确认是 B 站 / 弹弹 play XML 格式');
       const label = `${file.name}（${list.length} 条）`;

@@ -17,6 +17,7 @@ function SourceDetailInner({ params }: { params: { name: string } }) {
   const subjectUrl = searchParams.get('url') ?? '';
   const subjectId = Number(searchParams.get('subject') ?? 0) || 0;
   const anime = searchParams.get('anime') ?? '';
+  const cover = searchParams.get('cover') ?? '';
 
   const [result, setResult] = useState<EpisodesResult | null>(null);
   const [error, setError] = useState('');
@@ -65,6 +66,7 @@ function SourceDetailInner({ params }: { params: { name: string } }) {
     return buildPlayUrl(toPlayEpisode(ep), {
       subjectId,
       subjectUrl,
+      cover,
       next: next ? toPlayEpisode(next) : null,
     });
   };

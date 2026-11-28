@@ -177,11 +177,28 @@ const ArtPlayer = forwardRef<ArtPlayerHandle, ArtPlayerProps>(function ArtPlayer
               hls.loadSource(url);
               hls.attachMedia(video);
               video.hls = hls;
+              let networkRetries = 0;
+              let mediaRetries = 0;
               hls.on(Hls.Events.ERROR, (_: unknown, data: any) => {
                 if (!data.fatal) return;
-                if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
-                else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
-                else {
+                const httpCode = data?.response?.code ?? data?.response?.status ?? 0;
+                if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+                  // 4xx（尤其代理 410/403）是确定性失败：交回上层重新解析/回退，
+                  // 不做无限 startLoad；无状态码的网络抖动最多重试 2 次
+                  if (httpCode >= 400 || (networkRetries += 1) > 2) {
+                    hls.destroy();
+                    callbacksRef.current.onFatalError?.('视频加载失败，可尝试切换直连/代理或更换数据源');
+                    return;
+                  }
+                  hls.startLoad();
+                } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+                  if ((mediaRetries += 1) > 1) {
+                    hls.destroy();
+                    callbacksRef.current.onFatalError?.('视频解码失败，可尝试更换数据源');
+                    return;
+                  }
+                  hls.recoverMediaError();
+                } else {
                   hls.destroy();
                   callbacksRef.current.onFatalError?.('视频加载失败，可尝试切换直连/代理或更换数据源');
                 }
@@ -244,6 +261,12 @@ const ArtPlayer = forwardRef<ArtPlayerHandle, ArtPlayerProps>(function ArtPlayer
       destroyed = true;
       subtitleUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
       subtitleUrlsRef.current = [];
+      // ArtPlayer 不会代管 customType 里挂到 video.hls 的实例：不销毁会泄漏 worker 与分片请求
+      try {
+        (art as any)?.video?.hls?.destroy?.();
+      } catch {
+        // 忽略销毁异常
+      }
       artRef.current = null;
       if (art) {
         try {

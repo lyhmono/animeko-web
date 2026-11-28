@@ -98,10 +98,24 @@ async function fetchBytes(url: string, signal?: AbortSignal, retries = 3): Promi
   throw lastError instanceof Error ? lastError : new Error('分片下载失败');
 }
 
+/** 判断是否为 HLS：代理 URL 必须解析内层真实地址，否则代理的 MP4 会被当清单全文读进内存。 */
+function isHlsUrl(url: string): boolean {
+  let target = url;
+  if (url.includes('/api/proxy?')) {
+    try {
+      const inner = new URLSearchParams(url.slice(url.indexOf('?') + 1)).get('url');
+      if (inner) target = inner;
+    } catch {
+      // 保留原串
+    }
+  }
+  return /\.m3u8($|\?)/i.test(target) || /mpegurl/i.test(target);
+}
+
 /** 下载视频：m3u8 合并为 TS 文件，其他格式直接另存。 */
 export async function downloadVideo(options: DownloadOptions): Promise<void> {
   const { url, filename, signal, onProgress } = options;
-  const isHls = /m3u8|mpegurl/i.test(url) || url.includes('/api/proxy?');
+  const isHls = isHlsUrl(url);
 
   if (!isHls) {
     const a = document.createElement('a');

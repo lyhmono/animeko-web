@@ -46,7 +46,8 @@ export default function HomePage() {
     const jsDay = new Date().getDay(); // 0=周日
     const weekday = jsDay === 0 ? 7 : jsDay;
     const today = calendar.find((d) => d.weekday.id === weekday);
-    return (today ?? calendar[0]).items.slice(0, 16);
+    // 今天没有放送数据时宁可隐藏分区，也不回退到周一冒充「今日」
+    return today ? today.items.slice(0, 16) : [];
   }, [calendar]);
 
   const bannerItems = useMemo(() => ranking.slice(0, 5).map((s) => ({
