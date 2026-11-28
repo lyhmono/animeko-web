@@ -10,6 +10,7 @@ import {
 } from '@/lib/storage';
 import { getDirectPlayback, getPlaybackSettings } from '@/lib/prefs';
 import { buildPlayUrl, type PlayEpisode } from '@/lib/playUrl';
+import { nextBangumiEpisode } from '@/lib/episodeProgress';
 import ArtPlayer, { type ArtPlayerHandle } from '@/components/player/ArtPlayer';
 import { DanmakuPanel } from '@/components/player/DanmakuPanel';
 import { EXTERNAL_PLAYERS, openExternalPlayer } from '@/lib/player/externalPlayers';
@@ -41,6 +42,7 @@ function PlayerInner() {
   const bep = params.get('bep') ?? '';
   const subjectId = Number(params.get('subject') ?? 0) || 0;
   const surl = params.get('surl') ?? '';
+  const cover = params.get('cover') ?? '';
   const nextFromUrl = useMemo(() => parseNextEpisode(params.get('next')), [params]);
 
   const [video, setVideo] = useState<VideoSource | null>(null);
@@ -63,6 +65,7 @@ function PlayerInner() {
   const currentTimeRef = useRef(0);
   const fallbackRef = useRef(false);
   const edSkippedRef = useRef(false);
+  const resolveSeqRef = useRef(0);
   const playbackSettings = useRef(getPlaybackSettings());
 
   const src = video ? (mode === 'direct' ? video.url : video.proxyPath) : '';
@@ -73,12 +76,16 @@ function PlayerInner() {
       return;
     }
     setError('');
+    // 代次守卫：慢的旧集解析不得覆盖新集结果，否则连播时会播回上一集
+    const seq = ++resolveSeqRef.current;
     try {
       const result = await api.resolveVideo(source, play);
+      if (seq !== resolveSeqRef.current) return;
       setVideo(result);
       const resume = getProgress(source, play);
       setStartAt(resume && resume.time > 5 ? resume.time : 0);
     } catch (e) {
+      if (seq !== resolveSeqRef.current) return;
       setError(errMsg(e));
     }
   }, [source, play]);
@@ -95,7 +102,12 @@ function PlayerInner() {
   // 数据源剧集（选集面板 + 连播链）
   useEffect(() => {
     if (!surl || !source) return;
-    api.sourceEpisodes(source, surl).then(setEpisodes).catch(() => setEpisodes(null));
+    const seq = ++resolveSeqRef.current;
+    api.sourceEpisodes(source, surl)
+      .then((result) => {
+        if (seq === resolveSeqRef.current) setEpisodes(result);
+      })
+      .catch(() => setEpisodes(null));
   }, [source, surl]);
 
   const currentGroup = useMemo(() => {
@@ -111,22 +123,27 @@ function PlayerInner() {
     if (nextFromUrl) return nextFromUrl;
     if (!currentGroup) return null;
     const index = currentGroup.episodes.findIndex((e) => e.playUrl === play);
+    const current = currentGroup.episodes[index];
     const next = currentGroup.episodes[index + 1];
     if (index < 0 || !next) return null;
+    // 集号推算：仅同线路、非特殊集且集号连续时才写 Bangumi 集号，
+    // 防止番外/另一季的同号集被写成本篇进度（条目进度只前进不后退，写错无法自愈）
+    const currentBepNum = Number(bep);
+    const nextBep = nextBangumiEpisode(current, next, currentBepNum > 0 ? currentBepNum : undefined);
     return {
       source,
       play: next.playUrl,
       title: anime ? `${anime} ${next.name}` : next.name,
       anime,
       ep: next.sort,
-      ...(subjectId && next.sortNum != null ? { bep: String(next.sortNum) } : {}),
+      ...(subjectId && nextBep != null ? { bep: String(nextBep) } : {}),
     };
-  }, [nextFromUrl, currentGroup, play, source, anime, subjectId]);
+  }, [nextFromUrl, currentGroup, play, source, anime, subjectId, bep]);
 
   const goNext = useCallback(() => {
     if (!nextEpisode) return;
-    router.push(buildPlayUrl(nextEpisode, { subjectId, subjectUrl: surl }));
-  }, [nextEpisode, router, subjectId, surl]);
+    router.push(buildPlayUrl(nextEpisode, { subjectId, subjectUrl: surl, cover }));
+  }, [nextEpisode, router, subjectId, surl, cover]);
 
   // 自动连播倒计时
   useEffect(() => {
@@ -164,8 +181,14 @@ function PlayerInner() {
   }, [source, play, title, subjectId, bep]);
 
   const handleReady = useCallback(() => {
-    addRecent({ source, playUrl: play, title, anime, ep, ts: Date.now() });
-  }, [source, play, title, anime, ep]);
+    addRecent({
+      source, playUrl: play, title, anime, ep, ts: Date.now(),
+      ...(cover ? { cover } : {}),
+      ...(surl ? { subjectUrl: surl } : {}),
+      ...(subjectId ? { subjectId } : {}),
+      ...(bep ? { bep } : {}),
+    });
+  }, [source, play, title, anime, ep, cover, surl, subjectId, bep]);
 
   const handleFatal = useCallback((message: string) => {
     if (!fallbackRef.current) {
@@ -373,7 +396,7 @@ function PlayerInner() {
                       };
                       return (
                         <button key={episode.playUrl} type="button" title={episode.name}
-                          onClick={() => router.push(buildPlayUrl(target, { subjectId, subjectUrl: surl }))}
+                          onClick={() => router.push(buildPlayUrl(target, { subjectId, subjectUrl: surl, cover }))}
                           className={`rounded-lg border px-1 py-2 text-xs transition ${active ? 'border-brand-500 bg-brand-500/20 font-semibold text-brand-400' : 'border-white/10 bg-white/5 text-gray-300 hover:border-brand-500/50'}`}>
                           {episode.sort || episode.name}
                         </button>

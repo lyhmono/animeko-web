@@ -2,7 +2,7 @@
 
 // 视频海报卡：评分锦旗角标、hover 播放遮罩、可选观看进度。
 import Link from 'next/link';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { IconHeart, IconHeartFilled, IconPlay } from './Icons';
 
 export interface VideoCardProps {
@@ -23,6 +23,20 @@ export function VideoCard({
   href, title, cover, score, year, badge, progress, subtitle, favorite, onToggleFavorite, wide = false,
 }: VideoCardProps) {
   const [imgError, setImgError] = useState(false);
+  const [useProxy, setUseProxy] = useState(false);
+  // 封面变化时重置加载状态，避免同 key 复用时沿用旧的占位/代理状态
+  useEffect(() => {
+    setImgError(false);
+    setUseProxy(false);
+  }, [cover]);
+  // 海报直连失败时回退到服务端代理（同源 img 自动携带会话 Cookie）
+  const imgSrc = cover && useProxy && /^https?:\/\//.test(cover)
+    ? `/api/proxy?url=${encodeURIComponent(cover)}`
+    : cover;
+  const onImgError = () => {
+    if (cover && !useProxy && /^https?:\/\//.test(cover)) setUseProxy(true);
+    else setImgError(true);
+  };
   const scoreColor = score != null && score >= 8 ? 'bg-amber-400 text-black'
     : score != null && score >= 6.5 ? 'bg-brand-500 text-white' : 'bg-gray-500/80 text-white';
 
@@ -33,7 +47,7 @@ export function VideoCard({
           {cover && !imgError ? (
             // 海报来自第三方站点，使用原生 img 避免 next/image 域名白名单维护成本
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={cover} alt={title} loading="lazy" onError={() => setImgError(true)}
+            <img src={imgSrc ?? ''} alt={title} loading="lazy" onError={onImgError}
               className="h-full w-full object-cover transition duration-300 group-hover:brightness-75" />
           ) : (
             <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-gray-800 to-gray-900 p-3 text-center text-xs text-gray-500">

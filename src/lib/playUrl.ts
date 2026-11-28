@@ -26,6 +26,8 @@ export interface PlayLink {
   subjectUrl?: string
   /** 紧邻的下一集：带上则下一跳走零成本的旧路径，不必重新取列表 */
   next?: PlayEpisode | null
+  /** 封面：用于「继续观看」卡片与最近观看展示 */
+  cover?: string
 }
 
 export function buildPlayParams(ep: PlayEpisode, link: PlayLink = {}): URLSearchParams {
@@ -40,6 +42,7 @@ export function buildPlayParams(ep: PlayEpisode, link: PlayLink = {}): URLSearch
   if (link.subjectId && link.subjectId > 0) params.set('subject', String(link.subjectId))
   if (link.subjectUrl) params.set('surl', link.subjectUrl)
   if (link.next) params.set('next', JSON.stringify(link.next))
+  if (link.cover) params.set('cover', link.cover)
   return params
 }
 

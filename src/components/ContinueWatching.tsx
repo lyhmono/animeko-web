@@ -39,11 +39,14 @@ export function ContinueWatching() {
       <ScrollableRow>
         {items.map((item) => (
           <VideoCard key={`${item.source}:${item.playUrl}`} wide
-            href={buildPlayUrl({ source: item.source, play: item.playUrl, title: item.title, anime: item.anime, ep: item.ep })}
+            href={buildPlayUrl(
+              { source: item.source, play: item.playUrl, title: item.title, anime: item.anime, ep: item.ep, ...(item.bep ? { bep: item.bep } : {}) },
+              { cover: item.cover, subjectId: item.subjectId, subjectUrl: item.subjectUrl },
+            )}
             title={item.anime || item.title}
             subtitle={`${item.ep ? `第 ${item.ep} 集 · ` : ''}${item.source}`}
             progress={item.progress}
-            cover={null}
+            cover={item.cover ?? null}
           />
         ))}
       </ScrollableRow>
