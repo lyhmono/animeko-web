@@ -50,7 +50,9 @@ function parseSort(name: string, pattern: string | undefined): { sort: string; s
 }
 
 function extractCoverFromElement($el: cheerio.Cheerio<any>, base: string): string | null {
-  const img = $el.find('img').first();
+  // 封面常见两种位置：链接内部 img，或链接兄弟/父容器内的 img
+  let img = $el.find('img').first();
+  if (!img.length) img = $el.parent().find('img').first();
   const src = img.attr('data-src') ?? img.attr('data-original') ?? img.attr('src');
   return src ? absolutize(src, base) : null;
 }
@@ -131,9 +133,18 @@ function parseJsonPathSearch(text: string, cfg: StoredSource['arguments']['searc
   const names = evalJsonPath(root, namePath);
   const links = evalJsonPath(root, linkPath);
   const hits: SubjectHit[] = [];
-  // 尝试从记录本身提取封面
+  // 尝试从记录本身提取封面；记录可能在根数组，或常见的 data/list/result 嵌套里
   let records: Array<Record<string, unknown>> = [];
-  if (Array.isArray(root)) records = root.filter((r): r is Record<string, unknown> => Boolean(r) && typeof r === 'object');
+  const nested = root && typeof root === 'object' ? root as Record<string, unknown> : {};
+  const dataField = nested.data as Record<string, unknown> | undefined;
+  const candidate = [
+    root,
+    nested.data,
+    nested.list,
+    nested.result,
+    dataField?.list,
+  ].find((v): v is unknown[] => Array.isArray(v)) ?? [];
+  records = candidate.filter((r): r is Record<string, unknown> => Boolean(r) && typeof r === 'object');
   for (let i = 0; i < Math.min(names.length, links.length); i += 1) {
     const title = String(names[i] ?? '').trim();
     const link = String(links[i] ?? '').trim();
@@ -242,13 +253,15 @@ function findVideoInPage(html: string, finalUrl: string, matchVideoUrl: string |
   if (matchVideoUrl) {
     try {
       const re = safeRegex(matchVideoUrl);
-      const direct = re.exec(html);
+      // 先在候选 URL 列表匹配（成本低），大页面全文匹配限制窗口，控制灾难性回溯
+      for (const url of urls) {
+        if (re.test(url)) return url;
+      }
+      const target = html.length <= 1000000 ? html : html.slice(0, 500000) + html.slice(-500000);
+      const direct = re.exec(target);
       if (direct) {
         const raw = (direct[1] ?? direct[0]).replace(/\\\//g, '/');
         return absolutize(raw, finalUrl);
-      }
-      for (const url of urls) {
-        if (re.test(url)) return url;
       }
     } catch {
       // 配置正则非法时走通用回退
@@ -275,8 +288,12 @@ export async function resolveVideo(source: StoredSource, playUrl: string): Promi
     let videoUrl: string | null = null;
     let finalPageUrl = playUrl;
     for (let depth = 0; depth < 5; depth += 1) {
+      const remaining = 30000 - (Date.now() - started);
+      if (remaining <= 0) break;
+      // 嵌套抓取受源级间隔限制，且排队也计入 30s 总预算，防止挂起数分钟
+      await acquireSourceSlot(name, cfg.requestInterval ?? 3000, remaining);
       if (Date.now() - started > 30000) break;
-      const { text, finalUrl } = await fetchText(currentUrl, { headers: { 'user-agent': ua } });
+      const { text, finalUrl } = await fetchText(currentUrl, { headers: { 'user-agent': ua }, timeoutMs: remaining });
       finalPageUrl = finalUrl;
       videoUrl = findVideoInPage(text, finalUrl, mv.matchVideoUrl);
       if (videoUrl) break;

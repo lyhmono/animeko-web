@@ -52,12 +52,24 @@ export async function GET(req: NextRequest) {
   const url = req.nextUrl.searchParams.get('url');
   const sid = req.nextUrl.searchParams.get('sid');
   if (!url || !/^https?:\/\//.test(url)) return errorJson(400, 'invalid url');
+  try {
+    new URL(url);
+  } catch {
+    return errorJson(400, 'invalid url');
+  }
   metrics.proxyRequests += 1;
 
   try {
-    const session = resolveProxySession(sid, url);
-    const headers = buildUpstreamHeaders(session, url, req.headers.get('range'));
-    const { response, finalUrl } = await guardedFetch(url, { headers, timeoutMs: config.proxyTimeoutMs });
+    const range = req.headers.get('range');
+    const { response, finalUrl } = await guardedFetch(url, {
+      timeoutMs: config.proxyTimeoutMs,
+      headersForHop: (target) => {
+        // 每一跳都重新校验会话白名单并按目标主机重建请求头：
+        // 防止 302 把 Cookie/Referer 带往未授权主机或 https→http 降级
+        const hopSession = resolveProxySession(sid, target.toString());
+        return buildUpstreamHeaders(hopSession, target.toString(), range);
+      },
+    });
 
     const contentType = response.headers.get('content-type') ?? '';
     const isHls = /mpegurl/i.test(contentType)
@@ -84,7 +96,8 @@ export async function GET(req: NextRequest) {
     passthrough.set('content-security-policy', 'sandbox');
     if (/html|svg|javascript/i.test(contentType)) passthrough.set('x-content-type-options', 'nosniff');
     if (contentType.startsWith('image/') && response.status === 200) {
-      passthrough.set('cache-control', 'public, max-age=86400');
+      // 受鉴权部署下图片可能带私有属性，不能用 public 让共享缓存在门禁前直接出缓存
+      passthrough.set('cache-control', 'private, max-age=86400');
     }
     return new NextResponse(response.body, { status: response.status, headers: passthrough });
   } catch (err) {

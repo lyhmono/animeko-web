@@ -8,7 +8,7 @@ export async function DELETE(req: NextRequest, { params }: { params: { name: str
   return handle(req, () => {
     const blocked = gate(req);
     if (blocked) return blocked;
-    const name = decodeURIComponent(params.name);
+    const name = params.name;
     deleteSource(name);
     return json({ deleted: name });
   });

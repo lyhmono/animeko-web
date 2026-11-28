@@ -1,6 +1,7 @@
 // 数据源仓库：JSON 文件持久化 + 健康监控 + 请求间隔控制。
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { selectorsDir, subscriptionsFile } from '../config';
 import { badRequest, StorageError } from '../gate';
 import type { SelectorSourceArguments, StoredSource } from './types';
@@ -43,7 +44,9 @@ function sanitizeName(name: string): string {
 }
 
 function sourceFile(name: string): string {
-  return path.join(selectorsDir(), `${sanitizeName(name)}.json`);
+  // 附加原始名哈希：a/b、a\b、a:b 等消毒后同名的源不再互相覆盖（listSources 按文件内容还原名称）
+  const hash = createHash('sha1').update(name).digest('hex').slice(0, 8);
+  return path.join(selectorsDir(), `${sanitizeName(name)}.${hash}.json`);
 }
 
 export function normalizeSource(input: unknown): StoredSource {
@@ -85,6 +88,14 @@ export function listSources(): StoredSource[] {
 }
 
 export function getSource(name: string, requireEnabled = false): StoredSource {
+  // 快速路径：按名称直接定位文件，避免每次请求都全目录同步读取
+  try {
+    const raw = JSON.parse(fs.readFileSync(sourceFile(name), 'utf8'));
+    const source = normalizeSource(raw);
+    if (source.arguments.name === name && (!requireEnabled || source.enabled)) return source;
+  } catch {
+    // 回退全目录扫描（兼容旧命名文件与损坏文件）
+  }
   const source = listSources().find((s) => s.arguments.name === name);
   if (!source || (requireEnabled && !source.enabled)) {
     const err = new Error('数据源不存在或已停用') as Error & { status?: number };
@@ -120,7 +131,7 @@ export function setSourceEnabled(name: string, enabled: boolean): void {
 /** 同源请求间隔控制（串行准入）。 */
 const rateChains = new Map<string, Promise<void>>();
 
-export async function acquireSourceSlot(name: string, intervalMs: number): Promise<void> {
+export async function acquireSourceSlot(name: string, intervalMs: number, queueTimeoutMs?: number): Promise<void> {
   const interval = Math.min(15000, Math.max(0, intervalMs));
   const previous = rateChains.get(name) ?? Promise.resolve();
   const next = previous.then(async () => {
@@ -130,6 +141,25 @@ export async function acquireSourceSlot(name: string, intervalMs: number): Promi
     lastRequestAt.set(name, Date.now());
   });
   rateChains.set(name, next.catch(() => undefined));
+  if (queueTimeoutMs && queueTimeoutMs > 0) {
+    // 排队也计入调用方预算：嵌套解析等场景不能因队列堆积挂起数分钟
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        next,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            const err = new Error('源请求排队超时') as Error & { status?: number };
+            err.status = 504;
+            reject(err);
+          }, queueTimeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    return;
+  }
   return next;
 }
 

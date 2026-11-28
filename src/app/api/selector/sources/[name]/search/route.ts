@@ -9,7 +9,7 @@ export async function POST(req: NextRequest, { params }: { params: { name: strin
   return handle(req, async () => {
     const blocked = gate(req);
     if (blocked) return blocked;
-    const source = getSource(decodeURIComponent(params.name), true);
+    const source = getSource(params.name, true);
     const body = await req.json().catch(() => badRequest('请求体必须为 JSON'));
     if (typeof body?.keyword !== 'string' || !body.keyword.trim()) badRequest('缺少关键词');
     return json(await searchSource(source, body.keyword));

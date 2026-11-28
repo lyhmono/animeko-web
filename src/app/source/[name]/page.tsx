@@ -12,7 +12,7 @@ import { buildPlayUrl, type PlayEpisode } from '@/lib/playUrl';
 import { IconHeart, IconHeartFilled, IconPlay } from '@/components/Icons';
 
 function SourceDetailInner({ params }: { params: { name: string } }) {
-  const sourceName = decodeURIComponent(params.name);
+  const sourceName = params.name;
   const searchParams = useSearchParams();
   const subjectUrl = searchParams.get('url') ?? '';
   const subjectId = Number(searchParams.get('subject') ?? 0) || 0;

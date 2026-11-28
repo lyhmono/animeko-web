@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { badRequest } from '../gate';
 import { fetchText } from '../http';
-import { getSource, listSources, normalizeSource, registerSubscription, saveSource } from './store';
+import { listSources, normalizeSource, registerSubscription, saveSource } from './store';
 import type { StoredSource } from './types';
 
 export interface SubscriptionCandidate {
@@ -107,17 +107,13 @@ export function importSubscription(text: string, names: string[], fingerprint: s
   const added: string[] = [];
   const updated: string[] = [];
   const failed: string[] = [];
+  // 一次性读盘构建索引：逐条 getSource 会让 N 个源产生 N² 次同步读，阻塞整个事件循环
+  const existingMap = new Map(listSources().map((s) => [s.arguments.name, s]));
   for (const source of parsed.sources) {
     const name = source.arguments.name;
     if (!wanted.has(name)) continue;
     try {
-      const existing = (() => {
-        try {
-          return getSource(name);
-        } catch {
-          return null;
-        }
-      })();
+      const existing = existingMap.get(name) ?? null;
       saveSource({ ...source, enabled: existing ? existing.enabled : source.enabled });
       if (existing) updated.push(name);
       else added.push(name);
@@ -139,6 +135,7 @@ export async function refreshSubscription(url: string, opts: { tiers?: string[] 
   const added: string[] = [];
   const updated: string[] = [];
   const failed: string[] = [];
+  const existingMap = new Map(listSources().map((s) => [s.arguments.name, s]));
   for (const source of parsed.sources) {
     if (opts.tiers?.length) {
       const tier = source.arguments.tier == null ? '' : String(source.arguments.tier);
@@ -146,12 +143,7 @@ export async function refreshSubscription(url: string, opts: { tiers?: string[] 
     }
     const name = source.arguments.name;
     try {
-      let existing: StoredSource | null = null;
-      try {
-        existing = getSource(name);
-      } catch {
-        existing = null;
-      }
+      const existing = existingMap.get(name) ?? null;
       saveSource({ ...source, enabled: existing ? existing.enabled : source.enabled });
       if (existing) updated.push(name);
       else added.push(name);
